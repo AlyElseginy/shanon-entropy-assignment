@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <time.h>
 
 #define MAX_FILE_SIZE (1024 * 1024)
 
@@ -193,4 +194,126 @@ size_t scan_dir(const char *dir, double threshold,
     closedir(directory);
 
     return count;
+}
+
+
+/* Bonus: Detect multiple entropy changes in a directory */
+
+int detect_entropy_changes(const double *before,
+                           const double *after,
+                           size_t count,
+                           double elapsed_seconds)
+{
+    const double low_threshold = 5.0;
+    const double high_threshold = 7.5;
+    const double time_window = 10.0;
+    const size_t minimum_changes = 3;
+
+    if (before == NULL || after == NULL)
+        return 0;
+
+    if (!isfinite(elapsed_seconds) ||
+       elapsed_seconds < 0 ||
+       elapsed_seconds > time_window)
+       return 0;
+
+    size_t changed = 0;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        if (before[i] <= low_threshold &&
+            after[i] >= high_threshold)
+        {
+            changed++;
+        }
+
+        if (changed >= minimum_changes)
+            return 1;
+    }
+
+    return 0;
+}
+
+/* Bonus: Monitor a directory for entropy changes */
+int monitor_directory(const char *dir)
+{
+    if (dir == NULL)
+        return -1;
+
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+
+    if (fd == -1)
+        return -1;
+
+    DIR *directory = fdopendir(fd);
+
+    if (directory == NULL)
+    {
+        close(fd);
+        return -1;
+    }
+
+    enum { LIMIT = 1024 };
+
+    char *paths[LIMIT];
+    double before[LIMIT];
+    double after[LIMIT];
+
+    size_t count = 0;
+    struct dirent *entry;
+    struct timespec start, end;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0)
+    {
+        closedir(directory);
+        return -1;
+    }
+
+    while (count < LIMIT &&
+           (entry = readdir(directory)) != NULL)
+    {
+        char *path = build_path(dir, entry->d_name);
+
+        if (path == NULL)
+            continue;
+
+        double entropy;
+
+        if (file_entropy(path, &entropy) == 1)
+        {
+            paths[count] = path;
+            before[count] = entropy;
+            count++;
+        }
+        else
+        {
+            free(path);
+        }
+    }
+
+    closedir(directory);
+
+    sleep(5);
+
+    for (size_t i = 0; i < count; i++)
+    {
+        double entropy;
+
+        if (file_entropy(paths[i], &entropy) == 1)
+            after[i] = entropy;
+        else
+            after[i] = -1.0;
+
+        free(paths[i]);
+    }
+
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0)
+        return -1;
+
+    double elapsed =
+        (double)(end.tv_sec - start.tv_sec) +
+        (end.tv_nsec - start.tv_nsec) / 1000000000.0;
+
+    return detect_entropy_changes(before, after,
+                                  count, elapsed);
 }
